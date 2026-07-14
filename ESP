@@ -1,701 +1,410 @@
----@vars
-local runService = game:GetService('RunService')
-local coregui = game:GetService('CoreGui')
-local players = game:GetService('Players')
-local localPlayer = players.LocalPlayer
-local camera = workspace.CurrentCamera
+--[[
+    ESP Library - Drawing API Based
+    Inspired by classic ESP visuals
 
--- Modern UI parent getter (works on both executors and Studio)
-local function getParent()
-    local success, result = pcall(function()
-        return gethui and gethui() or coregui
-    end)
-    return success and result or coregui
-end
+    Features:
+    - 2D Box ESP with golden/tan border
+    - Name display (centered above)
+    - Distance display (appended to name)
+    - Health display (left side)
+    - Tool display (centered below)
+    - White text with black outline
+    - Clean pixel/UI font
+--]]
 
-local esp = {
-    -- settings
-    enabled = false,
-    teamcheck = true,
-    visiblecheck = false,
-    outlines = true,
-    limitdistance = false,
-    shortnames = false,
+local ESP = {}
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
 
-    maxchar = 4,
-    maxdistance = 1200,
-    fadefactor = 20,
-    arrowradius = 500,
-    arrowsize = 20,
-    arrowinfo = false,
+-- Configuration
+ESP.Config = {
+    Enabled = true,
+    ShowBoxes = true,
+    ShowNames = true,
+    ShowDistance = true,
+    ShowHealth = true,
+    ShowTools = true,
 
-    -- instances
-    --\ @teammates
-    team_chams = { false, Color3.new(1, 1, 1), Color3.new(1, 1, 1), .25, .75, true },
-    --
-    team_boxes = { false, Color3.new(), Color3.new(), 0.95 },
-    team_healthbar = { false, Color3.new(), Color3.new() },
-    team_kevlarbar = { false, Color3.new(), Color3.new() },
-    team_arrow = { false, Color3.new(), 0.5 },
-    --
-    team_names = { false, Color3.new()},
-    team_weapon = { false, Color3.new()},
-    team_distance = false,
-    team_health = false,
+    -- Box Settings
+    BoxColor = Color3.fromRGB(218, 195, 140),  -- Golden/tan outline
+    BoxFilled = false,                           -- Transparent fill
+    BoxThickness = 1,
+    BoxTransparency = 1,
 
-    --\ @enemies
-    enemy_chams = { false, Color3.new(1, 1, 1), Color3.new(1, 1, 1), .25, .75, true },
-    --
-    enemy_boxes = { false, Color3.new(), Color3.new(), 0.95 },
-    enemy_healthbar = { false, Color3.new(), Color3.new() },
-    enemy_kevlarbar = { false, Color3.new(), Color3.new() },
-    enemy_arrow = { false, Color3.new(), 0.5 },
-    --
-    enemy_names = { false, Color3.new()},
-    enemy_weapon = { false, Color3.new()},
-    enemy_distance = false,
-    enemy_health = false,
+    -- Text Settings
+    TextColor = Color3.fromRGB(255, 255, 255),   -- White text
+    TextOutline = true,                            -- Black outline
+    TextOutlineColor = Color3.fromRGB(0, 0, 0),  -- Black
+    TextFont = 2,                                  -- Drawing.Fonts.UI (clean pixel/UI font)
+    TextSize = 13,
 
-    --\ @priority
-    priority_chams = { false, Color3.new(1, 1, 1), Color3.new(1, 1, 1), .25, .75, true },
-    --
-    priority_boxes = { false, Color3.new(), Color3.new(), 0.95 },
-    priority_healthbar = { false, Color3.new(), Color3.new() },
-    priority_kevlarbar = { false, Color3.new(), Color3.new() },
-    priority_arrow = { false, Color3.new(), 0.5 },
-    --
-    priority_names = { false, Color3.new()},
-    priority_weapon = { false, Color3.new()},
-    priority_distance = false,
-    priority_health = false,
+    -- Health Settings
+    HealthColor = Color3.fromRGB(255, 255, 255), -- White health text
 
-    font = 'Plex',
-    textsize = 13,
+    -- Distance Settings
+    DistanceSuffix = "m",
+    DistanceFormat = "[%sm]",  -- e.g., [24m]
 
-    -- tables
-    players = {},
-    priority_players = {},
-    connections = {},
-    visiblecheckparams = {}
+    -- Tool Settings
+    ToolNoneText = "[None]",
+
+    -- Max Distance
+    MaxDistance = 5000,
+
+    -- Team Check
+    TeamCheck = false,
+    ShowTeam = true,
 }
 
--- index optimisations
-local NEWCF     = CFrame.new
-local NEWVEC2   = Vector2.new
-local NEWCOLOR3 = Color3.new
+-- ESP Object Storage
+ESP.Objects = {}
 
-local MIN       = math.min
-local MAX       = math.max
-local ATAN2     = math.atan2
-local CLAMP     = math.clamp
-local FLOOR     = math.floor
-local SIN       = math.sin
-local COS       = math.cos
-local RAD       = math.rad
-
-local LEN       = string.len
-local LOWER     = string.lower
-local SUB       = string.sub
-
-local TINSERT   = table.insert
-local TFIND     = table.find
-
--- Modern Drawing.Fonts getter with fallback
-local function getFont(fontName)
-    local fonts = Drawing.Fonts
-    if fonts and fonts[fontName] then
-        return fonts[fontName]
-    end
-    -- Fallback fonts
-    if fontName == 'Plex' then
-        return fonts and (fonts.UI or fonts.Sys) or 2
-    end
-    return fonts and fonts.Sys or 2
+-- Utility Functions
+local function WorldToScreen(position)
+    local screenPos, onScreen = Camera:WorldToViewportPoint(position)
+    return Vector2.new(screenPos.X, screenPos.Y), onScreen, screenPos.Z
 end
 
--- functions
-function esp:draw(a, b)
-    local success, instance = pcall(Drawing.new, a)
-    if not success then return nil end
-    if type(b) == 'table' then
-        for property, value in next, b do
-            instance[property] = value
-        end
-    end
-    return instance
+local function GetCharacter(player)
+    return player.Character
 end
 
-function esp:create(a, b)
-    local success, instance = pcall(Instance.new, a)
-    if not success then return nil end
-    if type(b) == 'table' then
-        for property, value in next, b do
-            instance[property] = value
-        end
-    end
-    return instance
+local function GetHumanoid(character)
+    if not character then return nil end
+    return character:FindFirstChildOfClass("Humanoid")
 end
 
-local folder = esp:create('Folder', { Parent = getParent() })
-
-function esp:setproperties(a, b)
-    for i, v in next, b do
-        a[i] = v;
-    end
-    return a
+local function GetRootPart(character)
+    if not character then return nil end
+    return character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Torso")
 end
 
-function esp:raycast(a, b, c)
-    c = type(c) == 'table' and c or {}
-    local params = RaycastParams.new();
-    params.IgnoreWater = true;
-    params.FilterType = Enum.RaycastFilterType.Blacklist;
-    params.FilterDescendantsInstances = c;
-
-    local ray = workspace:Raycast(a, b, params);
-    if ray ~= nil then
-        if ray.Instance.Transparency >= .250 then
-            TINSERT(c, ray.Instance);
-            local newray = self:raycast(a, b, c)
-            if newray ~= nil then
-                ray = newray
-            end
-        end
-    end
-    return ray
+local function GetHead(character)
+    if not character then return nil end
+    return character:FindFirstChild("Head")
 end
 
-function esp.getcharacter(plr)
-    return plr.Character
-end
+local function GetBoundingBox(character)
+    local rootPart = GetRootPart(character)
+    local head = GetHead(character)
 
-function esp.checkalive(plr)
-    if not plr then plr = localPlayer end
-    local pass = false
-    local char = plr.Character
-    if char then
-        local humanoid = char:FindFirstChildOfClass('Humanoid')
-        local head = char:FindFirstChild('Head')
-        local leftArm = char:FindFirstChild('LeftUpperArm') or char:FindFirstChild('Left Arm')
-        if humanoid and head and leftArm and humanoid.Health > 0 and leftArm.Transparency == 0 then
-            pass = true
-        end
-    end
-    return pass
-end
+    if not rootPart or not head then return nil end
 
-function esp.checkteam(plr, bool)
-    if not plr then plr = localPlayer end
-    return plr ~= localPlayer and bool or plr.Team ~= localPlayer.Team
-end
+    local rootPos = rootPart.Position
+    local headPos = head.Position
 
-function esp:checkvisible(instance, origin, params)
-    if not params then params = {} end
-    local hit = self:raycast(camera.CFrame.Position, (origin.Position - camera.CFrame.Position).Unit * 500, { unpack(params), camera, localPlayer.Character })
-    return (hit and hit.Instance:IsDescendantOf(instance)) and true or false
-end
+    local size = character:GetExtentsSize()
+    local height = size.Y
+    local width = math.max(size.X, size.Z) * 0.6
 
-function esp:check(plr)
-    if plr == localPlayer then return false end
-    local pass = true
-    local character = self.getcharacter(plr)
-    if not self.checkalive(plr) then
-        pass = false
-    elseif esp.limitdistance and character and character.PrimaryPart then
-        local dist = (character.PrimaryPart.Position - camera.CFrame.Position).Magnitude
-        if dist > esp.maxdistance then
-            pass = false
-        end
-    elseif esp.teamcheck and not self.checkteam(plr, false) then
-        pass = false
-    elseif esp.visiblecheck and not self:checkvisible(character, character.Head, esp.visiblecheckparams) then
-        pass = false
-    end
-    return pass
-end
+    local topPos = headPos + Vector3.new(0, 0.5, 0)
+    local bottomPos = rootPos - Vector3.new(0, height * 0.5, 0)
 
-function esp:returnoffsets(x, y, minY, z)
+    local topScreen, topOnScreen = WorldToScreen(topPos)
+    local bottomScreen, bottomOnScreen = WorldToScreen(bottomPos)
+
+    if not topOnScreen and not bottomOnScreen then return nil end
+
+    local boxHeight = math.abs(bottomScreen.Y - topScreen.Y)
+    local boxWidth = boxHeight * 0.5  -- Approximate width based on height
+
+    local centerX = (topScreen.X + bottomScreen.X) / 2
+    local centerY = (topScreen.Y + bottomScreen.Y) / 2
+
     return {
-        NEWCF(x, y, z),
-        NEWCF(-x, y, z),
-        NEWCF(x, y, -z),
-        NEWCF(-x, y, -z),
-        NEWCF(x, -minY, z),
-        NEWCF(-x, -minY, z),
-        NEWCF(x, -minY, -z),
-        NEWCF(-x, -minY, -z)
+        TopLeft = Vector2.new(centerX - boxWidth / 2, topScreen.Y),
+        TopRight = Vector2.new(centerX + boxWidth / 2, topScreen.Y),
+        BottomLeft = Vector2.new(centerX - boxWidth / 2, bottomScreen.Y),
+        BottomRight = Vector2.new(centerX + boxWidth / 2, bottomScreen.Y),
+        Center = Vector2.new(centerX, centerY),
+        Width = boxWidth,
+        Height = boxHeight,
+        Distance = (rootPos - Camera.CFrame.Position).Magnitude,
     }
 end
 
-function esp:returntriangleoffsets(triangle)
-    local minX = MIN(triangle.PointA.X, triangle.PointB.X, triangle.PointC.X)
-    local minY = MIN(triangle.PointA.Y, triangle.PointB.Y, triangle.PointC.Y)
-    local maxX = MAX(triangle.PointA.X, triangle.PointB.X, triangle.PointC.X)
-    local maxY = MAX(triangle.PointA.Y, triangle.PointB.Y, triangle.PointC.Y)
-    return minX, minY, maxX, maxY
-end
+local function GetToolName(character)
+    if not character then return ESP.Config.ToolNoneText end
 
-function esp:convertnumrange(val, oldmin, oldmax, newmin, newmax)
-    return (val - oldmin) * (newmax - newmin) / (oldmax - oldmin) + newmin
-end
-
-function esp:fadeviadistance(data)
-    return data.limit and 1 - CLAMP(self:convertnumrange(FLOOR(((data.cframe.Position - camera.CFrame.Position)).Magnitude), (data.maxdistance - data.factor), data.maxdistance, 0, 1), 0, 1) or 1
-end
-
-function esp:floorvector(vector)
-    return NEWVEC2(FLOOR(vector.X), FLOOR(vector.Y))
-end
-
-function esp:rotatevector2(v2, r)
-    local c = COS(r)
-    local s = SIN(r)
-    return NEWVEC2(c * v2.X - s * v2.Y, s * v2.X + c * v2.Y)
-end
-
---
-function esp:add(plr)
-    if plr == localPlayer then return end
-    local objs = {
-        box_fill = esp:draw('Square', { Filled = true, Thickness = 1 }),
-        box_outline = esp:draw('Square', { Filled = false, Thickness = 1 }),
-        box = esp:draw('Square', { Filled = false, Thickness = 1, Color = NEWCOLOR3(1,1,1) }),
-        arrow_name_outline = esp:draw('Text', { Color = NEWCOLOR3(), Font = 2, Size = 13 }),
-        arrow_name = esp:draw('Text', { Color = NEWCOLOR3(1,1,1), Font = 2, Size = 13 }),
-        arrow_bar_outline = esp:draw('Square', { Filled = true, Thickness = 1 }),
-        arrow_bar_inline = esp:draw('Square', { Filled = true, Thickness = 1, Color = NEWCOLOR3(0.3, 0.3, 0.3) }),
-        arrow_bar = esp:draw('Square', { Filled = true, Thickness = 1, Color = NEWCOLOR3(1,1,1) }),
-        arrow_kevlarbar_outline = esp:draw('Square', { Filled = true, Thickness = 1 }),
-        arrow_kevlarbar_inline = esp:draw('Square', { Filled = true, Thickness = 1, Color = NEWCOLOR3(0.3, 0.3, 0.3) }),
-        arrow_kevlarbar = esp:draw('Square', { Filled = true, Thickness = 1, Color = NEWCOLOR3(1,1,1) }),
-        arrow = esp:draw('Triangle', { Filled = true, Thickness = 1 }),
-        -- bars
-        bar_outline = esp:draw('Square', { Filled = true, Thickness = 1 }),
-        bar_inline = esp:draw('Square', { Filled = true, Thickness = 1, Color = NEWCOLOR3(0.3, 0.3, 0.3) }),
-        bar = esp:draw('Square', { Filled = true, Thickness = 1, Color = NEWCOLOR3(1,1,1) }),
-        kevlarbar_outline = esp:draw('Square', { Filled = true, Thickness = 1 }),
-        kevlarbar_inline = esp:draw('Square', { Filled = true, Thickness = 1, Color = NEWCOLOR3(0.3, 0.3, 0.3) }),
-        kevlarbar = esp:draw('Square', { Filled = true, Thickness = 1, Color = NEWCOLOR3(1,1,1) }),
-        -- text
-        name_outline = esp:draw('Text', { Color = NEWCOLOR3(), Font = 2, Size = 13 }),
-        name = esp:draw('Text', { Color = NEWCOLOR3(1,1,1), Font = 2, Size = 13 }),
-        distance_outline = esp:draw('Text', { Color = NEWCOLOR3(), Font = 2, Size = 13 }),
-        distance = esp:draw('Text', { Color = NEWCOLOR3(1,1,1), Font = 2, Size = 13 }),
-        weapon_outline = esp:draw('Text', { Color = NEWCOLOR3(), Font = 2, Size = 13 }),
-        weapon = esp:draw('Text', { Color = NEWCOLOR3(1,1,1), Font = 2, Size = 13 }),
-        health = esp:draw('Text', { Color = NEWCOLOR3(1,1,1), Font = 2, Size = 13, Center = true })
-    }
-    
-    local chams = { ins = esp:create('Highlight', { Name = plr.Name }) }
-    function chams:Remove() 
-        if chams.ins then
-            chams.ins:Destroy() 
+    for _, child in pairs(character:GetChildren()) do
+        if child:IsA("Tool") then
+            return "[" .. child.Name .. "]"
         end
     end
-    objs['chams'] = chams
-    self.players[plr.Name] = objs
+
+    return ESP.Config.ToolNoneText
 end
 
-function esp:disable(plr)
-    local objects = self.players[plr.Name]
-    if objects then
-        for i, v in next, objects do
-            if i == 'chams' then
-                if v.ins then
-                    v.ins.Enabled = false
-                end
-            elseif v and typeof(v) == 'Instance' or (typeof(v) == 'table' and v.Visible ~= nil) then
-                v.Visible = false
-            end
-        end
-    end
-end
-
-function esp:remove(plr)
-    local objects = self.players[plr.Name]
-    if objects then
-        for i, v in next, objects do
-            if v and typeof(v) == 'table' and v.Remove then
-                v:Remove()
-            elseif v and typeof(v) == 'Instance' then
-                v:Destroy()
-            end
-        end
-    end
-    self.players[plr.Name] = nil
-end
-
--- connections
-function esp:connect(a, callback)
-    local success, c = pcall(function()
-        return a:Connect(callback)
-    end)
-    if success and c then
-        TINSERT(self.connections, c)
-        return c
-    end
-    return nil
-end
-
-function esp:bindtorenderstep(name, priority, callback)
-    local a = {}
-    function a:Disconnect()
-        runService:UnbindFromRenderStep(name)
-    end
-    runService:BindToRenderStep(name, priority, callback)
-    TINSERT(self.connections, a)
-    return a
-end
-
-function esp:clearconnections()
-    for _, c in next, self.connections do
-        if c and typeof(c) == 'table' and c.Disconnect then
-            c:Disconnect()
-        elseif c and typeof(c) == 'function' then
-            c()
-        end
-    end
-    self.connections = {}
-end
-
--- Modern weapon name getter
-function esp:getweaponname(character)
-    local humanoid = character:FindFirstChildOfClass('Humanoid')
+local function GetHealth(character)
+    local humanoid = GetHumanoid(character)
     if humanoid then
-        -- Modern Roblox: EquippedTool is a string, not a StringValue
-        if humanoid.EquippedTool then
-            return LOWER(tostring(humanoid.EquippedTool))
-        end
+        return math.floor(humanoid.Health), math.floor(humanoid.MaxHealth)
     end
-    
-    -- Fallback: check for tool in character
-    local tool = character:FindFirstChildOfClass('Tool')
-    if tool then
-        return LOWER(tool.Name)
-    end
-    
-    -- Legacy fallback for older games
-    local equippedTool = character:FindFirstChild('EquippedTool')
-    if equippedTool then
-        if typeof(equippedTool) == 'Instance' and equippedTool:IsA('StringValue') then
-            return LOWER(equippedTool.Value)
-        elseif typeof(equippedTool) == 'string' then
-            return LOWER(equippedTool)
-        end
-    end
-    
-    return nil
+    return 0, 100
 end
 
-function esp:update()
-    for plr, drawing in next, esp.players do
-        local player = players:FindFirstChild(plr)
-        if not player then 
-            esp.players[plr] = nil 
-            continue 
+-- Drawing Object Creation
+local function CreateDrawing(type, properties)
+    local drawing = Drawing.new(type)
+    for property, value in pairs(properties) do
+        drawing[property] = value
+    end
+    return drawing
+end
+
+-- ESP Object Class
+local ESPObject = {}
+ESPObject.__index = ESPObject
+
+function ESPObject.new(player)
+    local self = setmetatable({}, ESPObject)
+
+    self.Player = player
+    self.Character = nil
+    self.Humanoid = nil
+    self.RootPart = nil
+
+    -- Drawing Objects
+    self.Box = CreateDrawing("Square", {
+        Visible = false,
+        Color = ESP.Config.BoxColor,
+        Thickness = ESP.Config.BoxThickness,
+        Filled = ESP.Config.BoxFilled,
+        Transparency = ESP.Config.BoxTransparency,
+    })
+
+    self.Name = CreateDrawing("Text", {
+        Visible = false,
+        Color = ESP.Config.TextColor,
+        Size = ESP.Config.TextSize,
+        Font = ESP.Config.TextFont,
+        Outline = ESP.Config.TextOutline,
+        OutlineColor = ESP.Config.TextOutlineColor,
+        Center = true,
+    })
+
+    self.Health = CreateDrawing("Text", {
+        Visible = false,
+        Color = ESP.Config.HealthColor,
+        Size = ESP.Config.TextSize,
+        Font = ESP.Config.TextFont,
+        Outline = ESP.Config.TextOutline,
+        OutlineColor = ESP.Config.TextOutlineColor,
+        Center = false,
+    })
+
+    self.Tool = CreateDrawing("Text", {
+        Visible = false,
+        Color = ESP.Config.TextColor,
+        Size = ESP.Config.TextSize,
+        Font = ESP.Config.TextFont,
+        Outline = ESP.Config.TextOutline,
+        OutlineColor = ESP.Config.TextOutlineColor,
+        Center = true,
+    })
+
+    return self
+end
+
+function ESPObject:Update()
+    local config = ESP.Config
+
+    -- Check if ESP is enabled
+    if not config.Enabled then
+        self:Hide()
+        return
+    end
+
+    -- Get character
+    self.Character = GetCharacter(self.Player)
+    if not self.Character then
+        self:Hide()
+        return
+    end
+
+    -- Get humanoid and root part
+    self.Humanoid = GetHumanoid(self.Character)
+    self.RootPart = GetRootPart(self.Character)
+
+    if not self.Humanoid or not self.RootPart then
+        self:Hide()
+        return
+    end
+
+    -- Check if humanoid is alive
+    if self.Humanoid.Health <= 0 then
+        self:Hide()
+        return
+    end
+
+    -- Team check
+    if config.TeamCheck and self.Player.Team == LocalPlayer.Team then
+        self:Hide()
+        return
+    end
+
+    -- Get bounding box
+    local boxData = GetBoundingBox(self.Character)
+    if not boxData then
+        self:Hide()
+        return
+    end
+
+    -- Distance check
+    if boxData.Distance > config.MaxDistance then
+        self:Hide()
+        return
+    end
+
+    -- Update Box
+    if config.ShowBoxes then
+        self.Box.Visible = true
+        self.Box.Size = Vector2.new(boxData.Width, boxData.Height)
+        self.Box.Position = boxData.TopLeft
+        self.Box.Color = config.BoxColor
+        self.Box.Thickness = config.BoxThickness
+        self.Box.Filled = config.BoxFilled
+        self.Box.Transparency = config.BoxTransparency
+    else
+        self.Box.Visible = false
+    end
+
+    -- Update Name
+    if config.ShowNames then
+        local nameText = self.Player.Name
+
+        -- Append distance if enabled
+        if config.ShowDistance then
+            local distance = math.floor(boxData.Distance)
+            nameText = nameText .. " " .. string.format(config.DistanceFormat, distance)
         end
-        
-        if esp.enabled and esp.checkalive(player) then
-            local character = esp.getcharacter(player)
-            if not character then
-                esp:disable(player)
-                continue
-            end
-            
-            local playerName = LEN(plr) > esp.maxchar and esp.shortnames and SUB(plr, 1, esp.maxchar) .. '..' or plr
-            local pass = esp:check(player)
-            local distance = '0m'
-            if character.PrimaryPart then
-                distance = tostring(FLOOR((character.PrimaryPart.Position - camera.CFrame.Position).Magnitude / 3)) .. 'm'
-            end
-            
-            local _, onScreen = camera:WorldToViewportPoint(character.HumanoidRootPart and character.HumanoidRootPart.Position or character:GetPivot().Position)
-            local centerMassPos = character.HumanoidRootPart and character.HumanoidRootPart.CFrame or character:GetPivot()
-            local transparency = esp:fadeviadistance({
-                limit = esp.limitdistance,
-                cframe = centerMassPos,
-                maxdistance = esp.maxdistance,
-                factor = esp.fadefactor
-            })
-            
-            local kevlar = 0
-            if player:FindFirstChild('Kevlar') and player.Kevlar:IsA('ValueBase') then
-                kevlar = player.Kevlar.Value
-            end
-            
-            local health = 0
-            local humanoid = character:FindFirstChildOfClass('Humanoid')
-            if humanoid then
-                health = FLOOR(humanoid.Health)
-            end
 
-            local flag = 'team_'
-            if esp.checkteam(player, false) then
-                flag = 'enemy_'
-            end
+        self.Name.Visible = true
+        self.Name.Text = nameText
+        self.Name.Position = Vector2.new(boxData.Center.X, boxData.TopLeft.Y - 16)
+        self.Name.Color = config.TextColor
+        self.Name.Size = config.TextSize
+        self.Name.Font = config.TextFont
+        self.Name.Outline = config.TextOutline
+        self.Name.OutlineColor = config.TextOutlineColor
+        self.Name.Center = true
+    else
+        self.Name.Visible = false
+    end
 
-            if TFIND(esp.priority_players, player) then
-                flag = 'priority_'
-            end
+    -- Update Health
+    if config.ShowHealth then
+        local health, maxHealth = GetHealth(self.Character)
+        self.Health.Visible = true
+        self.Health.Text = tostring(health)
+        self.Health.Position = Vector2.new(boxData.TopLeft.X - 25, boxData.TopLeft.Y + boxData.Height / 2 - 6)
+        self.Health.Color = config.HealthColor
+        self.Health.Size = config.TextSize
+        self.Health.Font = config.TextFont
+        self.Health.Outline = config.TextOutline
+        self.Health.OutlineColor = config.TextOutlineColor
+        self.Health.Center = false
+    else
+        self.Health.Visible = false
+    end
 
-            if not (pass and onScreen) then
-                esp:disable(player)
-            end
+    -- Update Tool
+    if config.ShowTools then
+        local toolName = GetToolName(self.Character)
+        self.Tool.Visible = true
+        self.Tool.Text = toolName
+        self.Tool.Position = Vector2.new(boxData.Center.X, boxData.BottomLeft.Y + 2)
+        self.Tool.Color = config.TextColor
+        self.Tool.Size = config.TextSize
+        self.Tool.Font = config.TextFont
+        self.Tool.Outline = config.TextOutline
+        self.Tool.OutlineColor = config.TextOutlineColor
+        self.Tool.Center = true
+    else
+        self.Tool.Visible = false
+    end
+end
 
-            -- arrows
-            drawing.arrow.Visible = esp[flag .. 'arrow'][1] and pass
-            if drawing.arrow and drawing.arrow.Visible then
-                local proj = camera.CFrame:PointToObjectSpace(centerMassPos.Position)
-                local ang = ATAN2(proj.Z, proj.X)
-                local dir = NEWVEC2(COS(ang), SIN(ang))
-                local a = (dir * esp.arrowradius * .5) + camera.ViewportSize / 2
-                local b, c = a - esp:rotatevector2(dir, RAD(30)) * esp.arrowsize, a - esp:rotatevector2(dir, (-RAD(30))) * esp.arrowsize
-                drawing.arrow.PointA = a
-                drawing.arrow.PointB = b
-                drawing.arrow.PointC = c
-                drawing.arrow.Color = esp[flag .. 'arrow'][2]
-                drawing.arrow.Transparency = not onScreen and esp[flag .. 'arrow'][3] or 0
-                
-                if esp.arrowinfo then
-                    local smallestX, smallestY, biggestX, biggestY = esp:returntriangleoffsets(drawing.arrow)
-                    -- healthbar
-                    drawing.arrow_bar.Visible = not onScreen and drawing.arrow.Visible and esp[flag .. 'healthbar'][1]
-                    drawing.arrow_bar_inline.Visible = drawing.arrow_bar.Visible
-                    drawing.arrow_bar_outline.Visible = esp.outlines and drawing.arrow_bar.Visible
-                    if drawing.arrow_bar.Visible then
-                        drawing.arrow_bar.Color = esp[flag .. 'healthbar'][3]:Lerp(esp[flag .. 'healthbar'][2], health / 100)
-                        drawing.arrow_bar.Size = esp:floorvector(NEWVEC2(1, (-health / 100 * (biggestY - smallestY + 2)) + 3))
-                        drawing.arrow_bar.Position = esp:floorvector(NEWVEC2(smallestX - 3, smallestY + drawing.arrow_bar_outline.Size.Y))
-                        drawing.arrow_bar.Transparency = transparency
-                        drawing.arrow_bar_inline.Size = esp:floorvector(NEWVEC2(1, (-1 * (biggestY - smallestY + 2)) + 3))
-                        drawing.arrow_bar_inline.Position = drawing.arrow_bar.Position
-                        drawing.arrow_bar_inline.Transparency = transparency
-                        drawing.arrow_bar_outline.Size = esp:floorvector(NEWVEC2(1, biggestY - smallestY))
-                        drawing.arrow_bar_outline.Position = esp:floorvector(NEWVEC2(smallestX - 2, smallestY + 1))
-                        drawing.arrow_bar_outline.Transparency = transparency
-                    end
+function ESPObject:Hide()
+    self.Box.Visible = false
+    self.Name.Visible = false
+    self.Health.Visible = false
+    self.Tool.Visible = false
+end
 
-                    -- kevlarbar
-                    drawing.arrow_kevlarbar.Visible = not onScreen and drawing.arrow.Visible and esp[flag .. 'kevlarbar'][1]
-                    drawing.arrow_kevlarbar_inline.Visible = drawing.arrow_kevlarbar.Visible
-                    drawing.arrow_kevlarbar_outline.Visible = esp.outlines and drawing.arrow_kevlarbar.Visible
-                    if drawing.arrow_kevlarbar.Visible then
-                        drawing.arrow_kevlarbar.Color = esp[flag .. 'kevlarbar'][3]:Lerp(esp[flag .. 'kevlarbar'][2], kevlar / 100)
-                        drawing.arrow_kevlarbar.Size = esp:floorvector(NEWVEC2((kevlar / 100 * (biggestX - smallestX)), 1))
-                        drawing.arrow_kevlarbar.Position = esp:floorvector(NEWVEC2(smallestX, biggestY + 2))
-                        drawing.arrow_kevlarbar.Transparency = transparency
-                        drawing.arrow_kevlarbar_inline.Size = esp:floorvector(NEWVEC2((biggestX - smallestX), 1))
-                        drawing.arrow_kevlarbar_inline.Position = drawing.arrow_kevlarbar.Position
-                        drawing.arrow_kevlarbar_inline.Transparency = transparency
-                        drawing.arrow_kevlarbar_outline.Size = drawing.arrow_kevlarbar_inline.Size
-                        drawing.arrow_kevlarbar_outline.Position = esp:floorvector(NEWVEC2(smallestX + 1, biggestY + 3))
-                        drawing.arrow_kevlarbar_outline.Transparency = transparency
-                    end
+function ESPObject:Destroy()
+    self.Box:Remove()
+    self.Name:Remove()
+    self.Health:Remove()
+    self.Tool:Remove()
+end
 
-                    -- name
-                    drawing.arrow_name.Visible = not onScreen and drawing.arrow.Visible and esp[flag .. 'names'][1]
-                    drawing.arrow_name_outline.Visible = esp.outlines and drawing.arrow_name.Visible
-                    if drawing.arrow_name.Visible then
-                        drawing.arrow_name.Text = esp[flag .. 'distance'] and '['..distance..'] '.. playerName or playerName
-                        drawing.arrow_name.Font = getFont(esp.font)
-                        drawing.arrow_name.Size = esp.textsize
-                        drawing.arrow_name.Color = esp[flag .. 'names'][2]
-                        drawing.arrow_name.Position = esp:floorvector(NEWVEC2(smallestX + (biggestX - smallestX) / 2 - (drawing.arrow_name.TextBounds.X / 2), smallestY - drawing.arrow_name.TextBounds.Y - 2))
-                        drawing.arrow_name.Transparency = transparency
-                        drawing.arrow_name_outline.Text = drawing.arrow_name.Text
-                        drawing.arrow_name_outline.Font = drawing.arrow_name.Font
-                        drawing.arrow_name_outline.Size = drawing.arrow_name.Size
-                        drawing.arrow_name_outline.Position = drawing.arrow_name.Position + NEWVEC2(1,1)
-                        drawing.arrow_name_outline.Transparency = transparency
-                    end
-                end
-            end
+-- ESP Library Functions
 
-            -- chams
-            if drawing.chams and drawing.chams.ins then
-                drawing.chams.ins.Enabled = esp[flag .. 'chams'][1] and pass
-                drawing.chams.ins.Adornee = esp[flag .. 'chams'][1] and character or nil
-                drawing.chams.ins.Parent = folder
-                if drawing.chams.ins.Enabled then
-                    drawing.chams.ins.FillColor = esp[flag .. 'chams'][2]
-                    drawing.chams.ins.OutlineColor = esp[flag .. 'chams'][3]
-                    drawing.chams.ins.FillTransparency = esp[flag .. 'chams'][4]
-                    drawing.chams.ins.OutlineTransparency = esp[flag .. 'chams'][5]
-                    drawing.chams.ins.DepthMode = esp[flag .. 'chams'][6] and Enum.HighlightDepthMode.AlwaysOnTop or Enum.HighlightDepthMode.Occluded
-                end
-            end
+function ESP:AddPlayer(player)
+    if player == LocalPlayer then return end
+    if self.Objects[player] then return end
 
-            if not pass or (not onScreen) then
-                continue
-            end
+    self.Objects[player] = ESPObject.new(player)
+end
 
-            local smallestX, biggestX = math.huge, -math.huge
-            local smallestY, biggestY = math.huge, -math.huge
+function ESP:RemovePlayer(player)
+    local obj = self.Objects[player]
+    if obj then
+        obj:Destroy()
+        self.Objects[player] = nil
+    end
+end
 
-            local head = character:FindFirstChild('Head')
-            local rightHand = character:FindFirstChild('RightHand') or character:FindFirstChild('Right Arm')
-            local leftHand = character:FindFirstChild('LeftHand') or character:FindFirstChild('Left Arm')
-            local rightFoot = character:FindFirstChild('RightFoot') or character:FindFirstChild('Right Leg')
-            local leftFoot = character:FindFirstChild('LeftFoot') or character:FindFirstChild('Left Leg')
-            local hrp = character:FindFirstChild('HumanoidRootPart')
-
-            if not (head and hrp) then continue end
-
-            local y = (centerMassPos.Position - head.Position).Magnitude + head.Size.Y / 2
-            local x1 = rightHand and (centerMassPos.Position - rightHand.Position).Magnitude or 0
-            local x2 = leftHand and (centerMassPos.Position - leftHand.Position).Magnitude or 0
-            local minY1 = rightFoot and (centerMassPos.Position - rightFoot.Position).Magnitude or 0
-            local minY2 = leftFoot and (centerMassPos.Position - leftFoot.Position).Magnitude or 0
-
-            local minY = minY1 > minY2 and minY1 or minY2
-            local minX = x1 < x2 and x1 or x2
-
-            local offsets = esp:returnoffsets(minX, y, minY, hrp.Size.Z / 2)
-
-            for i, v in next, offsets do
-                local pos = camera:WorldToViewportPoint(centerMassPos * v.Position)
-                if smallestX > pos.X then smallestX = pos.X end
-                if biggestX < pos.X then biggestX = pos.X end
-                if smallestY > pos.Y then smallestY = pos.Y end
-                if biggestY < pos.Y then biggestY = pos.Y end
-            end
-
-            -- box
-            drawing.box.Visible = esp[flag .. 'boxes'][1]
-            drawing.box_fill.Visible = drawing.box.Visible
-            drawing.box_outline.Visible = esp.outlines and drawing.box.Visible
-            if drawing.box.Visible then
-                drawing.box.Color = esp[flag .. 'boxes'][2]
-                drawing.box.Size = esp:floorvector(NEWVEC2(biggestX - smallestX, biggestY - smallestY))
-                drawing.box.Position = esp:floorvector(NEWVEC2(smallestX, smallestY))
-                drawing.box.Transparency = transparency
-                --
-                drawing.box_fill.Size = drawing.box.Size
-                drawing.box_fill.Position = drawing.box.Position
-                drawing.box_fill.Color = esp[flag .. 'boxes'][3]
-                drawing.box_fill.Transparency = MIN(esp[flag .. 'boxes'][4], transparency)
-                --
-                drawing.box_outline.Size = drawing.box.Size
-                drawing.box_outline.Position = drawing.box.Position + NEWVEC2(1,1)
-                drawing.box_outline.Transparency = transparency
-            end
-
-            -- healthbar
-            drawing.bar.Visible = esp[flag .. 'healthbar'][1]
-            drawing.bar_inline.Visible = drawing.bar.Visible
-            drawing.bar_outline.Visible = esp.outlines and drawing.bar.Visible
-            if drawing.bar.Visible then
-                drawing.bar.Color = esp[flag .. 'healthbar'][3]:Lerp(esp[flag .. 'healthbar'][2], health / 100)
-                drawing.bar.Size = esp:floorvector(NEWVEC2(1, (-health / 100 * (biggestY - smallestY + 2)) + 3))
-                drawing.bar.Position = esp:floorvector(NEWVEC2(smallestX - 3, smallestY + drawing.bar_outline.Size.Y))
-                drawing.bar.Transparency = transparency
-                drawing.bar_inline.Size = esp:floorvector(NEWVEC2(1, (-1 * (biggestY - smallestY + 2)) + 3))
-                drawing.bar_inline.Position = drawing.bar.Position
-                drawing.bar_inline.Transparency = transparency
-                drawing.bar_outline.Size = esp:floorvector(NEWVEC2(1, biggestY - smallestY))
-                drawing.bar_outline.Position = esp:floorvector(NEWVEC2(smallestX - 2, smallestY + 1))
-                drawing.bar_outline.Transparency = transparency
-            end
-
-            -- kevlarbar
-            drawing.kevlarbar.Visible = esp[flag .. 'kevlarbar'][1]
-            drawing.kevlarbar_inline.Visible = drawing.kevlarbar.Visible
-            drawing.kevlarbar_outline.Visible = esp.outlines and drawing.kevlarbar.Visible
-            if drawing.kevlarbar.Visible then
-                drawing.kevlarbar.Color = esp[flag .. 'kevlarbar'][3]:Lerp(esp[flag .. 'kevlarbar'][2], kevlar / 100)
-                drawing.kevlarbar.Size = esp:floorvector(NEWVEC2((kevlar / 100 * (biggestX - smallestX)), 1))
-                drawing.kevlarbar.Position = esp:floorvector(NEWVEC2(smallestX, biggestY + 2))
-                drawing.kevlarbar.Transparency = transparency
-                drawing.kevlarbar_inline.Size = esp:floorvector(NEWVEC2((1 * (biggestX - smallestX)), 1))
-                drawing.kevlarbar_inline.Position = drawing.kevlarbar.Position
-                drawing.kevlarbar_inline.Transparency = transparency
-                drawing.kevlarbar_outline.Size = esp:floorvector(NEWVEC2(biggestX - smallestX, 1))
-                drawing.kevlarbar_outline.Position = esp:floorvector(NEWVEC2(smallestX + 1, biggestY + 3))
-                drawing.kevlarbar_outline.Transparency = transparency
-            end
-
-            -- distance
-            drawing.distance.Visible = not esp[flag .. 'names'][1] and esp[flag .. 'distance']
-            drawing.distance_outline.Visible = esp.outlines and drawing.distance.Visible
-            if drawing.distance.Visible then
-                drawing.distance.Text = '['..distance..']'
-                drawing.distance.Font = getFont(esp.font)
-                drawing.distance.Size = esp.textsize
-                drawing.distance.Color = esp[flag .. 'names'][2]
-                drawing.distance.Position = esp:floorvector(NEWVEC2(smallestX + (biggestX - smallestX) / 2 - (drawing.distance.TextBounds.X / 2), smallestY - drawing.distance.TextBounds.Y - 2))
-                drawing.distance.Transparency = transparency
-                drawing.distance_outline.Text = drawing.distance.Text
-                drawing.distance_outline.Font = drawing.distance.Font
-                drawing.distance_outline.Size = drawing.distance.Size
-                drawing.distance_outline.Position = drawing.distance.Position + NEWVEC2(1,1)
-                drawing.distance_outline.Transparency = transparency
-            end
-
-            -- name
-            drawing.name.Visible = esp[flag .. 'names'][1]
-            drawing.name_outline.Visible = esp.outlines and drawing.name.Visible
-            if drawing.name.Visible then
-                drawing.name.Text = esp[flag .. 'distance'] and '['..distance..'] '..playerName or playerName
-                drawing.name.Font = getFont(esp.font)
-                drawing.name.Size = esp.textsize
-                drawing.name.Color = esp[flag .. 'names'][2]
-                drawing.name.Position = esp:floorvector(NEWVEC2(smallestX + (biggestX - smallestX) / 2 - (drawing.name.TextBounds.X / 2), smallestY - drawing.name.TextBounds.Y - 2))
-                drawing.name.Transparency = transparency
-                drawing.name_outline.Text = drawing.name.Text
-                drawing.name_outline.Font = drawing.name.Font
-                drawing.name_outline.Size = drawing.name.Size
-                drawing.name_outline.Position = drawing.name.Position + NEWVEC2(1,1)
-                drawing.name_outline.Transparency = transparency
-            end
-
-            -- health
-            drawing.health.Visible = health ~= 100 and health ~= 0 and esp[flag .. 'health']
-            if drawing.health.Visible then
-                drawing.health.Text = tostring(health)
-                drawing.health.Font = getFont(esp.font)
-                drawing.health.Size = esp.textsize
-                drawing.health.Outline = esp.outlines
-                drawing.health.Color = esp[flag .. 'healthbar'][3]:Lerp(esp[flag .. 'healthbar'][2], health / 100)
-                drawing.health.Position = esp:floorvector(NEWVEC2(smallestX - 3, drawing.bar.Position.Y + drawing.bar.Size.Y - drawing.health.TextBounds.Y + 5))
-                drawing.health.Transparency = transparency
-            end
-
-            -- weapon
-            drawing.weapon.Visible = esp[flag .. 'weapon'][1]
-            drawing.weapon_outline.Visible = esp.outlines and drawing.weapon.Visible
-            if drawing.weapon.Visible then
-                local weaponName = esp:getweaponname(character)
-                drawing.weapon.Text = weaponName or ''
-                drawing.weapon.Font = getFont(esp.font)
-                drawing.weapon.Size = esp.textsize
-                drawing.weapon.Color = esp[flag .. 'weapon'][2]
-                drawing.weapon.Position = esp:floorvector(NEWVEC2(smallestX + (biggestX - smallestX) / 2 - (drawing.weapon.TextBounds.X / 2), biggestY + 4))
-                drawing.weapon.Transparency = transparency
-                drawing.weapon_outline.Text = drawing.weapon.Text
-                drawing.weapon_outline.Font = drawing.weapon.Font
-                drawing.weapon_outline.Size = drawing.weapon.Size
-                drawing.weapon_outline.Position = drawing.weapon.Position + NEWVEC2(1,1)
-                drawing.weapon_outline.Transparency = transparency
-            end
+function ESP:Update()
+    for player, obj in pairs(self.Objects) do
+        if player.Parent then
+            obj:Update()
         else
-            esp:disable(player)
+            self:RemovePlayer(player)
         end
     end
 end
 
--- Initialize existing players
-for i, plr in next, players:GetPlayers() do
-    esp:add(plr)
+function ESP:Clear()
+    for player, obj in pairs(self.Objects) do
+        obj:Destroy()
+    end
+    self.Objects = {}
 end
 
-esp:connect(players.PlayerAdded, function(plr)
-    esp:add(plr)
-end)
+-- Initialization
+function ESP:Init()
+    -- Add existing players
+    for _, player in pairs(Players:GetPlayers()) do
+        self:AddPlayer(player)
+    end
 
-esp:connect(players.PlayerRemoving, function(plr)
-    esp:remove(plr)
-end)
+    -- Player added event
+    Players.PlayerAdded:Connect(function(player)
+        self:AddPlayer(player)
+    end)
 
-esp:bindtorenderstep('esp', 999, esp.update)
+    -- Player removing event
+    Players.PlayerRemoving:Connect(function(player)
+        self:RemovePlayer(player)
+    end)
 
-return esp
+    -- Update loop
+    self.Connection = RunService.RenderStepped:Connect(function()
+        self:Update()
+    end)
+end
+
+function ESP:Unload()
+    if self.Connection then
+        self.Connection:Disconnect()
+        self.Connection = nil
+    end
+    self:Clear()
+end
+
+-- Return the library
+return ESP
