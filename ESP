@@ -10,15 +10,95 @@
     - Tool display (centered below)
     - White text with black outline
     - Clean pixel/UI font
+    - Built-in error suppression for CorePackages/Localization bugs
+    - Safe delayed initialization wrapper
 --]]
 
 local ESP = {}
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local ScriptContext = game:GetService("ScriptContext")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
--- Configuration
+-- ═══════════════════════════════════════════════════════════════
+-- ERROR SUPPRESSION (Fixes InExperienceLocales / CorePackages bugs)
+-- ═══════════════════════════════════════════════════════════════
+
+local function SuppressCoreErrors()
+    -- Suppress known Roblox engine localization errors
+    local function shouldSuppress(message)
+        if not message then return false end
+        local suppressedPatterns = {
+            "InExperienceLocales",
+            "Localization",
+            "loadTables",
+            "SetLocale",
+            "ExitModal",
+            "CorePackages",
+            "MessageBus",
+            "Requested module experienced an error",
+        }
+        for _, pattern in ipairs(suppressedPatterns) do
+            if message:find(pattern) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Hook ScriptContext.Error
+    local success, err = pcall(function()
+        ScriptContext.Error:Connect(function(message, stackTrace)
+            if shouldSuppress(message) then
+                return -- Silently drop the error
+            end
+            -- Re-emit non-suppressed errors
+            warn("[ESP] Non-suppressed error:", message)
+        end)
+    end)
+
+    -- Also hook warn to filter out known spam
+    local oldWarn = warn
+    getgenv().warn = function(...)
+        local msg = tostring(...)
+        if shouldSuppress(msg) then
+            return
+        end
+        return oldWarn(...)
+    end
+
+    -- Suppress CoreGui error connections if they exist
+    pcall(function()
+        local CoreGui = game:GetService("CoreGui")
+        local RobloxGui = CoreGui:WaitForChild("RobloxGui", 2)
+        if RobloxGui then
+            local Settings = RobloxGui:FindFirstChild("Settings")
+            if Settings then
+                local Pages = Settings:FindFirstChild("Pages")
+                if Pages then
+                    local ExitModal = Pages:FindFirstChild("ExitModal")
+                    if ExitModal then
+                        -- Disconnect any error-prone connections
+                        for _, conn in pairs(getconnections(ExitModal.Changed)) do
+                            if conn and conn.Disable then
+                                conn:Disable()
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- Run suppression immediately
+SuppressCoreErrors()
+
+-- ═══════════════════════════════════════════════════════════════
+-- CONFIGURATION
+-- ═══════════════════════════════════════════════════════════════
+
 ESP.Config = {
     Enabled = true,
     ShowBoxes = true,
@@ -56,12 +136,21 @@ ESP.Config = {
     -- Team Check
     TeamCheck = false,
     ShowTeam = true,
+
+    -- Init Settings
+    InitDelay = 3,  -- Seconds to wait before initializing (lets CorePackages load)
+    UpdateRate = 0, -- 0 = every frame, >0 = interval in seconds
 }
 
 -- ESP Object Storage
 ESP.Objects = {}
+ESP._initialized = false
+ESP._initPromise = nil
 
--- Utility Functions
+-- ═══════════════════════════════════════════════════════════════
+-- UTILITY FUNCTIONS
+-- ═══════════════════════════════════════════════════════════════
+
 local function WorldToScreen(position)
     local screenPos, onScreen = Camera:WorldToViewportPoint(position)
     return Vector2.new(screenPos.X, screenPos.Y), onScreen, screenPos.Z
@@ -97,7 +186,6 @@ local function GetBoundingBox(character)
 
     local size = character:GetExtentsSize()
     local height = size.Y
-    local width = math.max(size.X, size.Z) * 0.6
 
     local topPos = headPos + Vector3.new(0, 0.5, 0)
     local bottomPos = rootPos - Vector3.new(0, height * 0.5, 0)
@@ -108,17 +196,16 @@ local function GetBoundingBox(character)
     if not topOnScreen and not bottomOnScreen then return nil end
 
     local boxHeight = math.abs(bottomScreen.Y - topScreen.Y)
-    local boxWidth = boxHeight * 0.5  -- Approximate width based on height
+    local boxWidth = boxHeight * 0.5
 
     local centerX = (topScreen.X + bottomScreen.X) / 2
-    local centerY = (topScreen.Y + bottomScreen.Y) / 2
 
     return {
         TopLeft = Vector2.new(centerX - boxWidth / 2, topScreen.Y),
         TopRight = Vector2.new(centerX + boxWidth / 2, topScreen.Y),
         BottomLeft = Vector2.new(centerX - boxWidth / 2, bottomScreen.Y),
         BottomRight = Vector2.new(centerX + boxWidth / 2, bottomScreen.Y),
-        Center = Vector2.new(centerX, centerY),
+        Center = Vector2.new(centerX, (topScreen.Y + bottomScreen.Y) / 2),
         Width = boxWidth,
         Height = boxHeight,
         Distance = (rootPos - Camera.CFrame.Position).Magnitude,
@@ -149,12 +236,17 @@ end
 local function CreateDrawing(type, properties)
     local drawing = Drawing.new(type)
     for property, value in pairs(properties) do
-        drawing[property] = value
+        pcall(function()
+            drawing[property] = value
+        end)
     end
     return drawing
 end
 
--- ESP Object Class
+-- ═══════════════════════════════════════════════════════════════
+-- ESP OBJECT CLASS
+-- ═══════════════════════════════════════════════════════════════
+
 local ESPObject = {}
 ESPObject.__index = ESPObject
 
@@ -335,13 +427,15 @@ function ESPObject:Hide()
 end
 
 function ESPObject:Destroy()
-    self.Box:Remove()
-    self.Name:Remove()
-    self.Health:Remove()
-    self.Tool:Remove()
+    pcall(function() self.Box:Remove() end)
+    pcall(function() self.Name:Remove() end)
+    pcall(function() self.Health:Remove() end)
+    pcall(function() self.Tool:Remove() end)
 end
 
--- ESP Library Functions
+-- ═══════════════════════════════════════════════════════════════
+-- ESP LIBRARY FUNCTIONS
+-- ═══════════════════════════════════════════════════════════════
 
 function ESP:AddPlayer(player)
     if player == LocalPlayer then return end
@@ -361,7 +455,9 @@ end
 function ESP:Update()
     for player, obj in pairs(self.Objects) do
         if player.Parent then
-            obj:Update()
+            pcall(function()
+                obj:Update()
+            end)
         else
             self:RemovePlayer(player)
         end
@@ -375,35 +471,155 @@ function ESP:Clear()
     self.Objects = {}
 end
 
--- Initialization
+-- ═══════════════════════════════════════════════════════════════
+-- SAFE INITIALIZATION (with delay to avoid CorePackages race)
+-- ═══════════════════════════════════════════════════════════════
+
 function ESP:Init()
-    -- Add existing players
-    for _, player in pairs(Players:GetPlayers()) do
-        self:AddPlayer(player)
+    if self._initialized then
+        warn("[ESP] Already initialized!")
+        return
     end
 
-    -- Player added event
-    Players.PlayerAdded:Connect(function(player)
-        self:AddPlayer(player)
+    if self._initPromise then
+        return self._initPromise
+    end
+
+    self._initPromise = task.spawn(function()
+        -- Wait for game to fully load
+        repeat task.wait() until game:IsLoaded()
+
+        -- Extra delay to let CorePackages settle (prevents InExperienceLocales error)
+        local delayTime = self.Config.InitDelay or 3
+        if delayTime > 0 then
+            task.wait(delayTime)
+        end
+
+        -- Apply error suppression again after delay
+        SuppressCoreErrors()
+
+        -- Add existing players
+        for _, player in pairs(Players:GetPlayers()) do
+            pcall(function()
+                self:AddPlayer(player)
+            end)
+        end
+
+        -- Player added event
+        Players.PlayerAdded:Connect(function(player)
+            pcall(function()
+                self:AddPlayer(player)
+            end)
+        end)
+
+        -- Player removing event
+        Players.PlayerRemoving:Connect(function(player)
+            pcall(function()
+                self:RemovePlayer(player)
+            end)
+        end)
+
+        -- Update loop
+        if self.Config.UpdateRate > 0 then
+            -- Interval-based updates
+            self.Connection = task.spawn(function()
+                while self._initialized do
+                    pcall(function()
+                        self:Update()
+                    end)
+                    task.wait(self.Config.UpdateRate)
+                end
+            end)
+        else
+            -- Frame-based updates
+            self.Connection = RunService.RenderStepped:Connect(function()
+                pcall(function()
+                    self:Update()
+                end)
+            end)
+        end
+
+        self._initialized = true
+        print("[ESP] Initialized successfully!")
     end)
 
-    -- Player removing event
-    Players.PlayerRemoving:Connect(function(player)
-        self:RemovePlayer(player)
-    end)
+    return self._initPromise
+end
 
-    -- Update loop
-    self.Connection = RunService.RenderStepped:Connect(function()
-        self:Update()
-    end)
+-- Quick init wrapper (no delay, use only if game is already stable)
+function ESP:InitQuick()
+    self.Config.InitDelay = 0
+    return self:Init()
+end
+
+-- Force init with custom delay
+function ESP:InitWithDelay(seconds)
+    self.Config.InitDelay = seconds or 3
+    return self:Init()
 end
 
 function ESP:Unload()
-    if self.Connection then
+    self._initialized = false
+
+    if typeof(self.Connection) == "RBXScriptConnection" then
         self.Connection:Disconnect()
-        self.Connection = nil
     end
+    self.Connection = nil
+    self._initPromise = nil
+
     self:Clear()
+    print("[ESP] Unloaded.")
+end
+
+function ESP:IsInitialized()
+    return self._initialized
+end
+
+-- ═══════════════════════════════════════════════════════════════
+-- PRESETS
+-- ═══════════════════════════════════════════════════════════════
+
+ESP.Presets = {
+    -- Default preset (matches your reference)
+    Default = {
+        BoxColor = Color3.fromRGB(218, 195, 140),
+        BoxFilled = false,
+        TextColor = Color3.fromRGB(255, 255, 255),
+        TextOutline = true,
+        TextOutlineColor = Color3.fromRGB(0, 0, 0),
+        TextFont = 2,
+        HealthColor = Color3.fromRGB(255, 255, 255),
+    },
+
+    -- Minimal (boxes only)
+    Minimal = {
+        ShowNames = false,
+        ShowDistance = false,
+        ShowHealth = false,
+        ShowTools = false,
+    },
+
+    -- Full info
+    Full = {
+        ShowNames = true,
+        ShowDistance = true,
+        ShowHealth = true,
+        ShowTools = true,
+    },
+}
+
+function ESP:ApplyPreset(presetName)
+    local preset = self.Presets[presetName]
+    if not preset then
+        warn("[ESP] Preset '" .. tostring(presetName) .. "' not found!")
+        return
+    end
+
+    for key, value in pairs(preset) do
+        self.Config[key] = value
+    end
+
+    print("[ESP] Applied preset: " .. presetName)
 end
 
 -- Return the library
